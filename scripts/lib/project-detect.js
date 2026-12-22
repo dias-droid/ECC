@@ -434,6 +434,29 @@ function getGoDeps(projectDir) {
   }
 }
 
+// Read only a TOML key path. Quoted cfg selectors may contain dots, spaces or '='.
+function cargoKeyPath(line, header) {
+  const token = /[ \t]*(?:([a-zA-Z0-9_-]+)|'([^']*)'|"((?:[^"\\]|\\.)*)")[ \t]*/y;
+  token.lastIndex = header ? 1 : 0;
+  const parts = [];
+  while (parts.length < 4) {
+    const match = token.exec(line);
+    if (!match) return [];
+    const key = match[1] ?? match[2] ?? match[3].replace(/\\(?:u([\da-fA-F]{4})|U([\da-fA-F]{8})|.)/g, (escape, short, long) => {
+      const code = Number.parseInt(short || long, 16);
+      return code <= 0x7f ? String.fromCodePoint(code) : escape;
+    });
+    parts.push(key);
+    const separator = line[token.lastIndex++];
+    if (separator === (header ? ']' : '=')) {
+      if (header && !/^[ \t]*(?:#.*)?$/.test(line.slice(token.lastIndex))) return [];
+      return parts;
+    }
+    if (separator !== '.') return [];
+  }
+  return [];
+}
+
 /**
  * Read Cargo.toml for Rust crate dependencies
  * @param {string} projectDir - Project root directory
@@ -444,21 +467,22 @@ function getRustDeps(projectDir) {
     const cargoPath = path.join(projectDir, 'Cargo.toml');
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
-    const deps = [];
+    const deps = new Set();
     let inDependencySection = false;
     for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
       const line = rawLine.trimStart();
       if (line.startsWith('[')) {
-        const table = line.match(/^\[[ \t]*(?<sectionQuote>["']?)(?:dev-)?dependencies\k<sectionQuote>(?:[ \t]*\.[ \t]*(?<crateQuote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<crateQuote>)?[ \t]*\][ \t]*(?:#.*)?$/);
-        const crate = table?.groups.crate;
-        inDependencySection = Boolean(table && !crate);
-        if (crate) deps.push(crate);
+        const parts = cargoKeyPath(line, true);
+        const keys = parts[0] === 'target' ? parts.slice(2) : parts;
+        const section = ['dependencies', 'dev-dependencies', 'build-dependencies'].includes(keys[0]);
+        inDependencySection = section && keys.length === 1;
+        if (section && keys.length === 2 && /^[a-zA-Z0-9_-]+$/.test(keys[1])) deps.add(keys[1]);
       } else if (inDependencySection) {
-        const assignment = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
-        if (assignment) deps.push(assignment[1]);
+        const keys = cargoKeyPath(line, false);
+        if (keys.length <= 2 && keys[0] && /^[a-zA-Z0-9_-]+$/.test(keys[0])) deps.add(keys[0]);
       }
     }
-    return deps;
+    return [...deps];
   } catch {
     return [];
   }
