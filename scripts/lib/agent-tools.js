@@ -50,7 +50,10 @@ function splitTopLevelToolList(value) {
       continue;
     }
 
-    if (character === '"' || character === "'") {
+    // Inside a parenthesised argument the quotes belong to the argument, not to
+    // the item list: an apostrophe there must not open a quote that swallows the
+    // tools after it.
+    if ((character === '"' || character === "'") && delimiters.length === 0) {
       quote = character;
       continue;
     }
