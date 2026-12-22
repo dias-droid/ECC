@@ -125,6 +125,43 @@ if (test('evaluate blocks commits when staged snapshot contains debugger', () =>
   });
 })) passed++; else failed++;
 
+if (test('evaluate allows the word debugger in languages without a debugger statement', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'tool.py', 'def attach():\n    """Attach a debugger to the running process."""\n    return True\n');
+    writeAndStage(repoDir, 'main.go', 'package main\n\nvar debugger = "dlv"\n');
+    writeAndStage(repoDir, 'lib.rs', 'pub fn attach(debugger: &str) {}\n');
+
+    // An unstaged file has no issues either, so check that all three were staged.
+    const staged = spawnSync('git', ['diff', '--cached', '--name-only'], { cwd: repoDir, encoding: 'utf8' }).stdout.trim().split('\n').sort();
+    assert.deepStrictEqual(staged, ['lib.rs', 'main.go', 'tool.py']);
+
+    for (const file of staged) {
+      assert.deepStrictEqual(hook.findFileIssues(file), [], `${file} should have no issues`);
+    }
+  });
+})) passed++; else failed++;
+
+if (test('findFileIssues reports debugger statements in every JavaScript and TypeScript extension', () => {
+  inTempRepo(repoDir => {
+    for (const file of ['a.js', 'b.jsx', 'c.ts', 'd.tsx']) {
+      writeAndStage(repoDir, file, 'debugger;\n');
+      assert.deepStrictEqual(hook.findFileIssues(file).map(i => i.type), ['debugger'], `${file} should report debugger`);
+    }
+  });
+})) passed++; else failed++;
+
+if (test('findFileIssues tells debugger statements from other uses of the word', () => {
+  const statements = ['debugger', 'debugger;\r', 'if (x) debugger;', 'else debugger;', '() => {debugger}', 'a();debugger;b();', 'case 1: debugger;', '/* why */ debugger; // here', 'debugger\rrun();', 'run()\u2028debugger\u2029run();'];
+  const mentions = [' * Attach a debugger to the process.', 'const s = "attach a debugger";', 'run(); // start the debugger', 'const o = { debugger: true };', 'chrome.debugger.attach();'];
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'a.js', [...statements, ...mentions].join('\n'));
+    assert.deepStrictEqual(
+      hook.findFileIssues('a.js').filter(i => i.type === 'debugger').map(i => i.line),
+      statements.map((_, index) => index + 1)
+    );
+  });
+})) passed++; else failed++;
+
 if (test('evaluate inspects staged snapshot instead of newer working tree content', () => {
   inTempRepo(repoDir => {
     const filePath = path.join(repoDir, 'index.js');
